@@ -70,7 +70,22 @@ impl AuditToken {
     /// [method]: https://developer.apple.com/forums/thread/652363
     #[cfg(feature = "audit_token_from_pid")]
     pub fn from_pid(pid: pid_t) -> Result<Self, kern_return_t> {
-        Ok(Self(mach_task_audit_token(mach_task_name(pid)?)?))
+        let task_name = mach_task_name(pid)?;
+        let result = mach_task_audit_token(task_name);
+
+        // `task_name_for_pid` inserted a send right into our IPC space; it was
+        // only needed transiently to read the audit token. Release it even on
+        // error, otherwise the right leaks (one user-ref per call, coalesced
+        // onto the target's port name, saturating at `MACH_PORT_UREFS_MAX`).
+        // SAFETY:
+        //  * `mach_task_self` is always safe to call: resolves a static variable;
+        //  * `task_name` is a valid name we just obtained from `task_name_for_pid`;
+        unsafe {
+            let kr = mach2::mach_port::mach_port_deallocate(mach2::traps::mach_task_self(), task_name);
+            debug_assert_eq!(kr, KERN_SUCCESS, "mach_port_deallocate(task_name) failed");
+        }
+
+        Ok(Self(result?))
     }
 
     /// Raw underlying audit token.
